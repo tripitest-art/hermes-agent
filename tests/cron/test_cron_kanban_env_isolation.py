@@ -375,11 +375,19 @@ def test_dispatcher_grants_only_the_assigned_worker_scope(tmp_path, monkeypatch)
     output = tmp_path / "worker-result.json"
     worker = tmp_path / "fixture-worker"
     root = str(Path(__file__).resolve().parents[2])
+    handoff = {
+        "summary": "assigned worker",
+        "metadata": {"self_check": {
+            "verdict": "pass",
+            "reason": "re-read the card title and body; the worker result matches",
+            "criteria": ["assigned child"],
+        }},
+    }
     worker.write_text(
         f"#!{sys.executable}\nimport sys, os, json;sys.path.insert(0, {root!r})\n"
         "from tools.kanban_tools import _handle_complete, heartbeat_current_worker_from_env\n"
         "beat=heartbeat_current_worker_from_env()\n"
-        f"result=json.loads(_handle_complete({{'summary':'assigned worker'}}));result['beat']=beat\n"
+        f"result=json.loads(_handle_complete({handoff!r}));result['beat']=beat\n"
         f"open({str(output)!r}, 'w').write(json.dumps(result))\n"
     )
     worker.chmod(0o700)

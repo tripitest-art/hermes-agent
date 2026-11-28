@@ -767,7 +767,8 @@ def _handle_complete(args: dict, **kw) -> str:
         try:
             ok = kb.complete_task(
                 conn, tid, result=result, summary=summary, metadata=metadata,
-                created_cards=created_cards, expected_run_id=_worker_run_id(tid))
+                created_cards=created_cards, expected_run_id=_worker_run_id(tid),
+                require_self_check=True)
         except kb.ArtifactPreservationError as artifact_err:
             # Structured rejection — surface the phantom ids so the worker can retry with a corrected list
             # or drop the field. Audit event already landed in the DB. The task itself was NOT mutated (the
@@ -795,6 +796,17 @@ def _handle_complete(args: dict, **kw) -> str:
                 f"in-flight (no state change). Retry kanban_complete with the same "
                 f"summary/metadata and either drop these ids from created_cards, or pass "
                 f"created_cards=[] to skip the card-claim check entirely.")
+        except kb.SelfCheckError as check_err:
+            # Same shape as the empty-result gate: nothing was mutated and the
+            # audit event already landed, so the worker fixes the gap (or the
+            # record) and retries instead of treating this as terminal.
+            return tool_error(
+                f"kanban_complete blocked: {check_err.detail} The card is still "
+                f"in-flight and nothing changed: finish what is missing, then retry "
+                f'with metadata={{"self_check": {{"verdict": "pass", "reason": "what you '
+                f'compared and why it matches", "criteria": ["card requirement", ...]}}}} '
+                f"alongside your usual metadata. Do not complete a card whose "
+                f"deliverable does not answer its own title and body.")
         except kb.EmptyCompletionError as empty_err:
             # Same shape as the card gate: nothing was mutated, the audit event
             # already landed; the worker retries with evidence instead of stalling.

@@ -11,6 +11,8 @@ import json
 
 import pytest
 
+from tests.kanban_completion import completion_metadata
+
 
 # ---------------------------------------------------------------------------
 # Shared fixture — mirrors test_kanban_tools.py
@@ -140,7 +142,8 @@ def test_kanban_complete_result_field_scrubbed(worker_env):
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
     secret = "sk-" + "D" * 48
-    kt._handle_complete({"result": f"finished with key={secret}"})
+    kt._handle_complete({"result": f"finished with key={secret}",
+                         "metadata": completion_metadata()})
     conn = kbc.connect()
     try:
         run = kb.latest_run(conn, worker_env)
@@ -213,7 +216,7 @@ def test_kanban_complete_corrupting_metadata_stays_structured(worker_env):
     secret = "DB_PASSWORD=pw1longer" + "value99"
     response = json.loads(kt._handle_complete({
         "summary": "done",
-        "metadata": {"headers": secret, "safe": "keep"},
+        "metadata": completion_metadata(headers=secret, safe="keep"),
     }))
     assert response["ok"] is True
     conn = connect()
@@ -261,7 +264,7 @@ def test_kanban_complete_list_held_secret_keeps_sibling_fields(worker_env):
     secret = "DB_PASSWORD=pw1longer" + "value99"
     response = json.loads(kt._handle_complete({
         "summary": "done",
-        "metadata": {"commands_run": [secret, "ls"], "safe": "keep"},
+        "metadata": completion_metadata(commands_run=[secret, "ls"], safe="keep"),
     }))
     assert response["ok"] is True
     conn = connect()

@@ -8,6 +8,7 @@ import sys
 
 from hermes_cli import kanban_db as kb
 from hermes_cli.kanban_db_connect import connect
+from tests.kanban_completion import completion_metadata
 from tools import kanban_tools
 from tools.environments.local import LocalEnvironment
 
@@ -80,7 +81,8 @@ def test_terminal_descendants_cannot_mutate_even_after_task_is_removed(tmp_path,
         assert all("error" in value for value in row["tools"]), row
         assert row["later_cli"]["rc"] != 0, row
     assert [kb.get_task(conn, t).status for t in (own, foreign)] == ["running", "running"]
-    assert json.loads(kanban_tools._handle_complete({"summary": "parent handoff"}))["ok"]
+    assert json.loads(kanban_tools._handle_complete({"summary": "parent handoff",
+                                                     "metadata": completion_metadata()}))["ok"]
     assert kb.get_task(conn, own).status == "done"
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     conn.close()
@@ -124,7 +126,8 @@ def test_worker_cli_cannot_use_foreign_task_to_drop_run_scope(tmp_path, monkeypa
                               capture_output=True, text=True, timeout=45, check=False)
         assert proc.returncode != 0, (arguments, proc.stdout, proc.stderr)
     assert not kb.list_attachments(conn, foreign)
-    assert json.loads(kanban_tools._handle_complete({"task_id": own, "summary": "parent"}))["ok"]
+    assert json.loads(kanban_tools._handle_complete({"task_id": own, "summary": "parent",
+                                                     "metadata": completion_metadata()}))["ok"]
     conn.close()
 
 

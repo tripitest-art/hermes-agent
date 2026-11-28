@@ -2604,6 +2604,21 @@ class EmptyCompletionError(ValueError):
         )
 
 
+class SelfCheckError(ValueError):
+    """``complete_task`` refused: the worker's own self-check is missing,
+    malformed, or reports ``fail``. A ``ValueError`` so tool error handlers
+    treat it as recoverable — the worker fixes the gap (or the record) and
+    retries instead of closing a card whose deliverable does not match it.
+    Review approvals are exempt, like an empty completion (the human is the
+    record)."""
+
+    def __init__(self, task_id: str, classification: str, detail: str):
+        self.task_id = task_id
+        self.classification = classification
+        self.detail = detail
+        super().__init__(f"completion blocked: {task_id} self-check {classification}: {detail}")
+
+
 class ArtifactPreservationError(RuntimeError):
     """Raised when a declared scratch deliverable cannot be preserved."""
 
@@ -2642,6 +2657,7 @@ def complete_task(
     summary: Optional[str] = None, metadata: Optional[dict] = None,
     created_cards: Optional[Iterable[str]] = None, expected_run_id: Optional[int] = None,
     fire_lifecycle_hook: bool = True, force: bool = False,
+    require_self_check: bool = False,
 ) -> bool:
     """``running|ready|blocked|review -> done``; records ``result``.
 
@@ -2659,6 +2675,17 @@ def complete_task(
     or ``summary``, or a stripped result already stored on the card. Empty or
     whitespace-only evidence raises :class:`EmptyCompletionError` after an
     auditable event. Approving a card out of ``review`` stays exempt.
+
+    ``require_self_check`` (worker tool calls) additionally demands
+    ``metadata.self_check`` — the worker's graded comparison of its deliverable
+    against the card's title and body. A missing, malformed or ``fail``
+    self-check raises :class:`SelfCheckError` before any write, so the worker
+    fixes the gap instead of completing. A ``pass`` is stamped with the card
+    fingerprint it was written against and kept in the recorded metadata; a
+    self-check supplied without ``require_self_check`` is validated and stamped
+    the same way, and an explicit ``fail`` is refused on every path. Review
+    approvals are exempt (the human is the record). Declared PR acceptance
+    still runs afterwards and is never replaced by the self-check.
     """
     now = int(time.time())
     # Cheap pre-check; re-checked inside the txn to close the parent-reopen race.
@@ -2670,6 +2697,7 @@ def complete_task(
     metadata = _merge_completion_prose_artifacts(
         conn, task_id, metadata, summary=summary, result=result,
     )
+    metadata = _gate_self_check(conn, task_id, metadata, required=require_self_check)
     handoff_summary = summary if summary is not None else result
     acceptance = prepare_acceptance(conn, task_id, expected_run_id, metadata)
     if acceptance is False:
@@ -2772,6 +2800,91 @@ def _gate_created_cards(
 
 def _substantive_text(value: Optional[str]) -> bool:
     return bool(value is not None and str(value).strip())
+
+
+def _gate_self_check(
+    conn: sqlite3.Connection,
+    task_id: str,
+    metadata: Optional[dict],
+    *,
+    required: bool,
+) -> Optional[dict]:
+    """Validate ``metadata.self_check`` before a completion is written.
+
+    The self-check is the worker's graded comparison of its deliverable
+    against the card's title and body (:mod:`hermes_cli.kanban_self_check`).
+    With ``required`` (worker tool calls) an absent or malformed record, or a
+    ``fail`` verdict, refuses the completion with :class:`SelfCheckError`
+    after an auditable event; the card is left untouched so the worker can
+    fix the gap and retry. Without ``required`` a supplied record is still
+    validated and stamped, and an explicit ``fail`` is still refused — a card
+    is never closed over its own recorded verdict. Review approvals are exempt:
+    a human vouches for the card the same way they do for an empty completion.
+
+    Returns the metadata to store (the passing check stamped with the card
+    fingerprint it was graded against).
+    """
+    from hermes_cli.kanban_self_check import SELF_CHECK_KEY, SelfCheckInvalid, normalize, stamp
+
+    row = conn.execute(
+        "SELECT status, title, body FROM tasks WHERE id = ?", (task_id,)
+    ).fetchone()
+    if row is None or row["status"] == "review":
+        return metadata
+    raw = metadata.get(SELF_CHECK_KEY) if isinstance(metadata, dict) else None
+    try:
+        check = normalize(raw)
+    except SelfCheckInvalid as exc:
+        _block_self_check(conn, task_id, "invalid", str(exc), row)
+        raise SelfCheckError(task_id, "invalid", str(exc)) from None
+    if check is None:
+        if not required:
+            return metadata
+        detail = (
+            "metadata.self_check is missing: re-read the card's title and body, compare "
+            "them with what you actually produced, fix any gap, then pass "
+            'metadata={"self_check": {"verdict": "pass", "reason": "what you compared", '
+            '"criteria": ["card requirement you verified", ...]}}'
+        )
+        _block_self_check(conn, task_id, "missing", detail, row)
+        raise SelfCheckError(task_id, "missing", detail)
+    if check["verdict"] != "pass":
+        detail = f"you recorded fail, so the work is not done yet — {check['reason']}"
+        _block_self_check(conn, task_id, "fail", detail, row)
+        raise SelfCheckError(task_id, "fail", detail)
+    return {
+        **(metadata or {}),
+        SELF_CHECK_KEY: stamp(check, task_id=task_id, title=row["title"],
+                              body=row["body"], now=int(time.time())),
+    }
+
+
+def _block_self_check(
+    conn: sqlite3.Connection, task_id: str, classification: str, detail: str,
+    row: sqlite3.Row,
+) -> None:
+    """Record a refused self-check on the task event log (own small txn)."""
+    from hermes_cli.kanban_self_check import card_fingerprint
+
+    with write_txn(conn):
+        _append_event(
+            conn, task_id, "completion_blocked_self_check",
+            {
+                "classification": classification,
+                "detail": _clip_detail(detail),
+                "card_fingerprint": card_fingerprint(task_id, row["title"], row["body"]),
+            },
+        )
+
+
+def _clip_detail(detail: str) -> str:
+    """Collapse and cap the recorded reason so the event log stays readable.
+
+    No redaction here: the tool handler redacts ``summary``/``result``/
+    ``metadata`` before the gate sees them, so a reason echoed into this
+    event is already scrubbed.
+    """
+    return " ".join((detail or "").split())[:500]
 
 
 def _gate_empty_completion(
