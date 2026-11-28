@@ -13,6 +13,7 @@ import json
 import pytest
 
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+from tests.kanban_completion import completion_metadata
 
 
 # ---------------------------------------------------------------------------
@@ -179,7 +180,7 @@ def test_complete_happy_path(worker_env):
     from tools import kanban_tools as kt
     out = kt._handle_complete({
         "summary": "got the thing done",
-        "metadata": {"files": 2},
+        "metadata": completion_metadata(files=2),
     })
     d = json.loads(out)
     assert d["ok"] is True
@@ -192,7 +193,8 @@ def test_complete_happy_path(worker_env):
         run = kb.latest_run(conn, worker_env)
         assert run.outcome == "completed"
         assert run.summary == "got the thing done"
-        assert run.metadata == {"files": 2}
+        assert run.metadata["files"] == 2
+        assert run.metadata["self_check"]["verdict"] == "pass"
     finally:
         conn.close()
 
@@ -216,6 +218,7 @@ def test_complete_retry_with_empty_created_cards_succeeds(worker_env):
     ok = json.loads(kt._handle_complete({
         "summary": "retry without claims",
         "created_cards": [],
+        "metadata": completion_metadata(),
     }))
     assert ok.get("ok") is True
 
@@ -247,6 +250,7 @@ def test_complete_reports_registered_attachments(worker_env):
     out = kt._handle_complete({
         "summary": "done",
         "artifacts": [str(artifact)],
+        "metadata": completion_metadata(),
     })
     d = json.loads(out)
     assert d["ok"] is True, d
@@ -333,7 +337,8 @@ def test_unbound_worker_cannot_mutate_card(monkeypatch, worker_env):
     with kbc.connect() as conn:
         run_id = kb.get_task(conn, worker_env).current_run_id
     monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(run_id))
-    out = json.loads(kt._handle_complete({"summary": "bound worker done"}))
+    out = json.loads(kt._handle_complete({"summary": "bound worker done",
+                                          "metadata": completion_metadata()}))
     assert out.get("ok") is True
     with kbc.connect() as conn:
         assert kb.get_task(conn, worker_env).status == "done"
@@ -887,7 +892,7 @@ def test_worker_lifecycle_through_tools(worker_env):
     # 5. complete with structured handoff
     comp = json.loads(kt._handle_complete({
         "summary": "implemented + spawned QA follow-up",
-        "metadata": {"child_task": child_out["task_id"]},
+        "metadata": completion_metadata(child_task=child_out["task_id"]),
     }))
     assert comp["ok"]
 
@@ -900,8 +905,10 @@ def test_worker_lifecycle_through_tools(worker_env):
         assert parent.status == "done"
         assert parent.current_run_id is None
         run = kb.latest_run(conn, worker_env)
+        assert run is not None and run.metadata is not None
         assert run.outcome == "completed"
-        assert run.metadata == {"child_task": child_out["task_id"]}
+        assert run.metadata["child_task"] == child_out["task_id"]
+        assert run.metadata["self_check"]["verdict"] == "pass"
         # Child is todo (parent just finished, but recompute_ready may
         # have promoted it — complete_task runs recompute internally).
         child = kb.get_task(conn, child_out["task_id"])
@@ -1057,7 +1064,8 @@ def test_orchestrator_complete_any_task_allowed(monkeypatch, tmp_path):
         conn.close()
 
     from tools import kanban_tools as kt
-    out = kt._handle_complete({"task_id": tid, "summary": "orchestrator close"})
+    out = kt._handle_complete({"task_id": tid, "summary": "orchestrator close",
+                               "metadata": completion_metadata()})
     d = json.loads(out)
     assert d.get("ok") is True and d.get("task_id") == tid
 

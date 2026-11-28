@@ -102,7 +102,12 @@ KANBAN_COMPLETE_SCHEMA = _schema(
         "in ``artifacts`` — the gateway notifier will upload them as "
         "native attachments to the human who subscribed to the task, "
         "so the deliverable lands in their chat alongside the summary "
-        "instead of being a path they have to fetch by hand."
+        "instead of being a path they have to fetch by hand. Before you "
+        "complete, grade your own work: re-read the card's title and body, "
+        "compare each requirement with what you actually produced, and fix "
+        "any gap. Then record that comparison in "
+        "``metadata.self_check`` — completion is refused without it, and "
+        "``verdict: \"fail\"`` is refused too."
     ),
     {
         "task_id": _prop("string", _DESC_TASK_ID_DEFAULT),
@@ -115,7 +120,14 @@ KANBAN_COMPLETE_SCHEMA = _schema(
                 "Free-form dict of structured facts about this "
                 "attempt — {\"changed_files\": [...], \"tests_run\": 12, "
                 "\"findings\": [...]}. Surfaced to downstream "
-                "workers alongside ``summary``."
+                "workers alongside ``summary``. Required key: "
+                "\"self_check\": {\"verdict\": \"pass\" | \"fail\", "
+                "\"reason\": \"what you compared against the card's title "
+                "and body, and why the result matches\", \"criteria\": "
+                "[\"one card requirement per entry\"]}. A missing or "
+                "malformed self_check blocks completion; \"fail\" means "
+                "the work is not done yet — do the missing work instead "
+                "of completing."
         )),
         "result": _prop("string", (
                 "Short result log line (legacy field, maps to "

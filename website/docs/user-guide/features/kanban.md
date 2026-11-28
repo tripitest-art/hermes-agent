@@ -462,7 +462,7 @@ Dispatcher-owned workers receive their task lifecycle tools automatically.
 |---|---|---|
 | `kanban_show` | Read the current task (title, body, prior attempts, parent handoffs, comments, full pre-formatted `worker_context`). Defaults to the env's task id. | — |
 | `kanban_list` | List task summaries with filters for `assignee`, `status`, `tenant`, archived visibility, and limit. Intended for orchestrators discovering board work. | — |
-| `kanban_complete` | Finish with `summary` + `metadata` structured handoff. | at least one of `summary` / `result` |
+| `kanban_complete` | Finish with `summary` + `metadata` structured handoff. Worker calls must carry `metadata.self_check` (verdict/reason/criteria) — the self-checked grade against the card's title and body. | at least one of `summary` / `result`; `metadata.self_check` for workers |
 | `kanban_request_review` | Start same-card review with a durable `summary`, optional `metadata`, and optional reviewer profile. The task moves to `review`; this is not a block. | `summary` |
 | `kanban_request_changes` | Reviewer verdict from an active review run. Closes that run, reapplies parent gating, and routes the task to its original implementer without block-loop accounting. | `reason` |
 | `kanban_block` | Stop work and route by why: `kind=dependency` (waits in `todo`, auto-resumes when an incomplete parent finishes; with no open parent it is recorded as `needs_input` instead, since the wait could never be satisfied), `needs_input`/`capability`/`transient` (surface to a human). Repeated same-kind re-blocks auto-escalate to `triage`. | `reason` |
@@ -485,7 +485,15 @@ kanban_heartbeat(note="halfway through — 4 of 8 files transformed")
 # (more work)
 kanban_complete(
     summary="migrated limiter.py to token-bucket; added 14 tests, all pass",
-    metadata={"changed_files": ["limiter.py", "tests/test_limiter.py"], "tests_run": 14},
+    metadata={
+        "changed_files": ["limiter.py", "tests/test_limiter.py"],
+        "tests_run": 14,
+        "self_check": {
+            "verdict": "pass",
+            "reason": "token bucket replaces the fixed window, 14 new tests green, no caller changed",
+            "criteria": ["token-bucket limiter", "existing callers unchanged", "tests for burst + refill"],
+        },
+    },
 )
 ```
 
@@ -558,6 +566,51 @@ Keep secrets, raw logs, tokens, OAuth material, and unrelated transcripts out of
 tests, say so explicitly in `summary` and use `metadata` for the evidence that
 does exist, such as source URLs, issue ids, or manual review steps.
 
+### Self-check before completion
+
+`kanban_complete` from a worker is a graded handoff, not a status flip. The
+kernel requires `metadata.self_check`, the worker's own comparison of its
+deliverable against the card's **title and body**:
+
+```json
+{
+  "self_check": {
+    "verdict": "pass",
+    "reason": "All four body requirements are implemented and covered by tests/hermes_cli/test_x.py; PR #42 is open.",
+    "criteria": [
+      "check runs before kanban_complete",
+      "result is recorded in metadata",
+      "existing PR acceptance still runs",
+      "a failing check cannot complete the card"
+    ]
+  }
+}
+```
+
+Rules, enforced at the shared `complete_task` boundary:
+
+- A **missing** or **malformed** `self_check` refuses a worker completion with
+  `SelfCheckError` and leaves the card in-flight. The tool result names the
+  exact shape to retry with, so the worker fixes the gap instead of closing an
+  unfinished card.
+- `"verdict": "fail"` is refused on every path: the worker records the missing
+  piece in `reason` and keeps working, or blocks the card.
+- `"criteria"` must name at least one card requirement (max 12, 300 chars
+  each); `"reason"` must be substantive, so `"done"` is not a self-check.
+- A passing check is stamped with `card_fingerprint` (task id + title + body)
+  and `checked_at` in the stored handoff, so the record proves which card
+  revision it was written against.
+- Review approval (`review` → `done`, a human vouches) is exempt, like an
+  empty completion. The human/CLI path (`hermes kanban complete`) does not
+  require a self-check, but a record passed through `--metadata` is validated
+  and a recorded `fail` is refused there too — a card is never closed over its
+  own verdict. The self-check **adds** to `completion_contract` /
+  `published_pr` acceptance — it never replaces or short-circuits those checks.
+
+The refusal is recorded as a `completion_blocked_self_check` event with the
+classification (`missing`, `invalid`, or `fail`), so a card that was closed
+over a repeated refusal is visible in its event log.
+
 ### The worker lifecycle
 
 Every profile that works kanban tasks automatically gets the worker lifecycle — it's injected into the worker's system prompt at spawn (the `KANBAN_GUIDANCE` block), so there is **nothing to install or configure**. It teaches the worker the full lifecycle in **tool calls**, not CLI commands:
@@ -565,7 +618,7 @@ Every profile that works kanban tasks automatically gets the worker lifecycle �
 1. On spawn, call `kanban_show()` to read title + body + parent handoffs + prior attempts + full comment thread.
 2. `cd $HERMES_KANBAN_WORKSPACE` (via the terminal tool) and do the work there.
 3. Call `kanban_heartbeat(note="...")` every few minutes during long operations. **If your work may run longer than 1 hour, call `kanban_heartbeat` at least once an hour** — the dispatcher reclaims tasks that have been running past `kanban.dispatch_stale_timeout_seconds` (default 4 h) with no heartbeat in the last hour, on the assumption the worker crashed without cleanup. A reclaim is benign (the task goes back to `ready` for re-dispatch without a failure-counter tick) but you lose your current run's progress.
-4. Complete with `kanban_complete(summary="...", metadata={...})`, hand a code change off for same-card review with `kanban_request_review(summary="...")`, or `kanban_block(reason="...")` if stuck.
+4. Self-check, then complete with `kanban_complete(summary="...", metadata={"self_check": {...}, ...})`: re-read title + body, compare each requirement with what you produced, fix any gap, then record the graded comparison. Hand a code change off for same-card review with `kanban_request_review(summary="...")`, or `kanban_block(reason="...")` if stuck.
 
 Normal tool activity also extends the claim automatically (the worker mirrors its in-process liveness onto the board about once a minute). That bridge only works for a process the dispatcher spawned itself: a process that carries `HERMES_DELEGATED_CHILD_CONTEXT` next to `HERMES_KANBAN_TASK` (a `delegate_task` descendant, or a hand-launched copy of a worker's environment) is fenced from the board — its auto-heartbeat logs one `kanban auto-heartbeat for task … refused` warning and `kanban_complete` / `kanban_request_review` refuse. Fix the launch (let the dispatcher spawn the worker) rather than exporting the marker away.
 

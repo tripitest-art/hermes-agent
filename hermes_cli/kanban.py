@@ -931,6 +931,11 @@ def _cmd_complete(args: argparse.Namespace) -> int:
                 fail_msg[tid] = (f"cannot complete {tid}: {empty_err}. Pass --result/--summary "
                                  f"describing what was done (an empty completion is not evidence).")
                 return False
+            except kb.SelfCheckError as check_err:
+                fail_msg[tid] = (f"cannot complete {tid}: {check_err}. A supplied self-check is "
+                                 f"validated on every path and a recorded fail is never closed "
+                                 f"over; fix the work (or the --metadata self_check record) first.")
+                return False
             if not done:
                 # complete_task returns bare False for a dependency refusal too;
                 # name the open parents instead of claiming the id is unknown.
